@@ -106,10 +106,10 @@ def sync_job_roles():
             return
         
         # Prepare job roles data for Supabase
+        # NOTE: We DON'T include 'id' because Supabase auto-generates it
         roles_data = []
         for idx, row in df_roles.iterrows():
             role_data = {
-                "id": int(row.get("id")) if pd.notna(row.get("id")) else None,
                 "name": row.get("name") if pd.notna(row.get("name")) else "",
                 "createdAt": row.get("created_at").isoformat() if pd.notna(row.get("created_at")) else None,
                 "updatedAt": row.get("updated_at").isoformat() if pd.notna(row.get("updated_at")) else None,
@@ -125,26 +125,33 @@ def sync_job_roles():
                 if pd.isna(value):
                     record[key] = None
         
-        # Upsert to Supabase (insert or update based on id)
-        print(f"Upserting {len(roles_data)} job roles to Supabase...")
+        # Insert to Supabase
+        print(f"Inserting {len(roles_data)} job roles to Supabase...")
         print("-" * 80)
         
-        batch_size = 1000
-        total_upserted = 0
+        batch_size = 100  # Smaller batch for job roles
+        total_inserted = 0
+        total_skipped = 0
         
         for i in range(0, len(roles_data), batch_size):
             batch = roles_data[i:i + batch_size]
             if batch:
                 try:
-                    response = supabase.table("karmafy_jobrole").upsert(batch).execute()
-                    batch_upserted = len(response.data) if response.data else 0
-                    total_upserted += batch_upserted
-                    print(f"✓ Batch {i // batch_size + 1}: Upserted {batch_upserted}/{len(batch)} job roles")
+                    # Try insert - if it fails due to duplicates, that's okay
+                    response = supabase.table("karmafy_jobrole").insert(batch).execute()
+                    batch_inserted = len(response.data) if response.data else 0
+                    total_inserted += batch_inserted
+                    print(f"✓ Batch {i // batch_size + 1}: Inserted {batch_inserted}/{len(batch)} job roles")
                 except Exception as batch_error:
-                    print(f"✗ Batch {i // batch_size + 1}: Error - {batch_error}")
+                    error_msg = str(batch_error)
+                    if "duplicate" in error_msg.lower() or "unique" in error_msg.lower():
+                        total_skipped += len(batch)
+                        print(f"⊘ Batch {i // batch_size + 1}: Skipped (already exists)")
+                    else:
+                        print(f"✗ Batch {i // batch_size + 1}: Error - {batch_error}")
         
         print()
-        print(f"Job roles sync complete: {total_upserted} roles upserted")
+        print(f"Job roles sync complete: {total_inserted} roles inserted, {total_skipped} skipped")
         print()
         
     except Exception as e:
@@ -340,12 +347,13 @@ if len(jobs_data) > 0:
     
     # Insert data in batches (Supabase has limits)
     table_name = "karmafy_job"
-    batch_size = 1000
+    batch_size = 100  # Reduced from 1000 to avoid timeout
     total_inserted = 0
     total_errors = 0
     
     print(f"\nInserting {len(jobs_data)} jobs into Supabase...")
     print(f"Using batch size: {batch_size}")
+    print(f"This will take approximately {len(jobs_data) // batch_size} batches...")
     print("-" * 80)
     
     try:
